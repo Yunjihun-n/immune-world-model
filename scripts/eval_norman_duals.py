@@ -42,13 +42,15 @@ from iwm.training.trainer import IWMLightningModule, TrainCfg
 
 # ------------------------------------------------------------------ model
 
-def _load_model(ckpt_path: str, conf: dict) -> WorldModel:
+def _load_model(ckpt_path: str, conf: dict, gene_input_dim: int | None = None) -> WorldModel:
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     m = conf["model"]
     latent_dim = m.get("latent_dim", 50)
+    if gene_input_dim is None:
+        gene_input_dim = latent_dim
     wm_cfg = WorldModelCfg(
         latent_dim=latent_dim,
-        gene_input_dim=latent_dim,
+        gene_input_dim=gene_input_dim,
         n_drugs=1, n_cytokines=1,
         gene_embed_dim=m.get("gene_embed_dim", 32),
         drug_embed_dim=m.get("drug_embed_dim", 8),
@@ -89,10 +91,12 @@ def _score(pred, true, z_ctrl):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config",    default="iwm/configs/norman.yaml")
-    ap.add_argument("--ckpt",      default="results/norman_run/wm.pt")
-    ap.add_argument("--train-npz", default="data_cache/norman_train.npz")
-    ap.add_argument("--out",       default="results/norman_run")
+    ap.add_argument("--config",       default="iwm/configs/norman.yaml")
+    ap.add_argument("--ckpt",         default="results/norman_run/wm.pt")
+    ap.add_argument("--ckpt-concat",  default=None,
+                    help="Optional path to concat-feature model (gene_input_dim=100)")
+    ap.add_argument("--train-npz",    default="data_cache/norman_train.npz")
+    ap.add_argument("--out",          default="results/norman_run")
     args = ap.parse_args()
 
     conf = yaml.safe_load(Path(args.config).read_text())
@@ -174,17 +178,41 @@ def main():
     # ridge_sum_features: ridge given A+B feature directly
     pred_ridge_sum = z_ctrl_dual + ridge_sum.predict(gene_feat_sum)
 
-    # ---- load IWM ----
-    model = _load_model(args.ckpt, conf)
-    pred_iwm = _predict_iwm(model, z_ctrl_dual, gene_feat_sum, neighbors_dual)
+    # ---- load IWM (sum features, 50D) ----
+    model_sum = _load_model(args.ckpt, conf, gene_input_dim=50)
+    pred_iwm_sum = _predict_iwm(model_sum, z_ctrl_dual, gene_feat_sum, neighbors_dual)
+
+    # ---- load concat IWM (100D) if provided ----
+    pred_iwm_concat = None
+    if args.ckpt_concat and Path(args.ckpt_concat).exists():
+        conf_concat = yaml.safe_load(Path("iwm/configs/norman_concat.yaml").read_text())
+        model_concat = _load_model(args.ckpt_concat, conf_concat, gene_input_dim=100)
+        feat_concat = np.concatenate([gene_feat_A, gene_feat_B], axis=1)  # (N, 100)
+        pred_iwm_concat = _predict_iwm(model_concat, z_ctrl_dual, feat_concat, neighbors_dual)
+
+    # ---- ridge_concat: ridge trained on 100D concat features ----
+    feat_concat_train = np.concatenate([
+        gene_feat_train,
+        np.zeros_like(gene_feat_train)  # single-gene: (feat_A, zeros)
+    ], axis=1)
+    ridge_concat = Ridge(alpha=1.0).fit(feat_concat_train, delta_train)
+    if pred_iwm_concat is not None:
+        feat_concat_test = np.concatenate([gene_feat_A, gene_feat_B], axis=1)
+        pred_ridge_concat = z_ctrl_dual + ridge_concat.predict(feat_concat_test)
+    else:
+        pred_ridge_concat = None
 
     # ---- results ----
     results = {
         "identity":        _score(z_ctrl_dual,    z_pert_dual, z_ctrl_dual),
         "additive_ridge":  _score(pred_additive,  z_pert_dual, z_ctrl_dual),
         "ridge_sum_feat":  _score(pred_ridge_sum, z_pert_dual, z_ctrl_dual),
-        "IWM_sum_feat":    _score(pred_iwm,        z_pert_dual, z_ctrl_dual),
+        "IWM_sum_feat":    _score(pred_iwm_sum,   z_pert_dual, z_ctrl_dual),
     }
+    if pred_ridge_concat is not None:
+        results["ridge_concat_feat"] = _score(pred_ridge_concat, z_pert_dual, z_ctrl_dual)
+    if pred_iwm_concat is not None:
+        results["IWM_concat_feat"]   = _score(pred_iwm_concat,  z_pert_dual, z_ctrl_dual)
 
     print(f"\n=== Dual-perturbation prediction (Norman 2019, {len(set(combo_names))} combos) ===")
     hdr = f"{'Model':<20}  {'pearson_delta':>14}  {'deg_recall_20':>14}"
@@ -198,7 +226,7 @@ def main():
     for combo in unique_combos:
         mask = np.array([n == combo for n in combo_names])
         pd_ = pearson_delta(
-            pred_iwm[mask] - z_ctrl_dual[mask],
+            pred_iwm_sum[mask] - z_ctrl_dual[mask],
             z_pert_dual[mask] - z_ctrl_dual[mask],
         )
         combo_scores[combo] = round(pd_, 4)
