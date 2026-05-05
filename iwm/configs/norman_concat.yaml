@@ -1,0 +1,44 @@
+experiment: norman
+
+seed: 0
+
+# Data is provided via --data real:data_cache/norman_train.npz
+# No synthetic data section needed.
+
+model:
+  latent_dim: 50          # matches Norman 2019 X_pca (50 components)
+  gene_embed_dim: 32
+  drug_embed_dim: 8
+  cyto_embed_dim: 8
+  env_embed_dim: 16
+  n_layers: 4
+  n_heads: 4
+  ffn_dim: 128
+  dropout: 0.1
+  d_tok: 64
+
+training:
+  batch_size: 256
+  lr: 3.0e-4
+  weight_decay: 1.0e-4
+  max_epochs: 40
+  rollout_steps: 1        # T=1: single-step control→perturbed transition
+  grad_clip: 1.0
+  accelerator: auto       # auto detects MPS on Mac, CUDA on GPU, else CPU
+  precision: 32
+  num_workers: 0
+  persistent_workers: false
+  threads: null
+  loss_weights:
+    latent_mse: 1.0
+    latent_nll: 0.3
+    vicreg: 0.1
+    cyto_mse: 0.0         # no cytokine data in Norman 2019
+    fate_ce: 0.0
+    jepa: 0.2
+    rollout: 0.0          # T=1, no multi-step rollout possible
+    flow: 0.0
+
+logging:
+  out_dir: results/norman_concat_run
+  checkpoint_every: 10
