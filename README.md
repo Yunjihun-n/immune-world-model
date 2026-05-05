@@ -5,6 +5,14 @@ immunology. Inspired by Genie 3 / V-JEPA 2. **Not** a single-cell
 foundation model or an LLM-over-pathway reasoner — a learned simulator
 that runs trajectory and counterfactual rollouts over populations of cells.
 
+## One-line pitch
+
+**For CS**: Action-conditioned latent dynamics Transformer + MPC-CEM for inverse planning over cell states — forward prediction is solved, this does the control.
+
+**For bio**: CAR-T exhaustion happens partly because nobody knows the optimal cytokine schedule. IWM learns "cytokine dose → T cell state change" from scRNA-seq time-series, then runs in silico optimization to find the protocol that steers exhausted T cells back to effector state — before you touch a single cell.
+
+---
+
 ## Why this exists
 
 The 2025–2026 cell-AI landscape is crowded but lopsided:
@@ -125,6 +133,42 @@ or real time-course Perturb-seq data. The toy results write-up is in
 - **Do NOT check in or train against** Tahoe-100M (CC-BY-NC), STATE
   weights (NC research), Geneformer weights (NC), scFoundation weights
   (NC) without a proper license audit — see [`docs/project_license_constraints`](docs/02_architecture.md).
+
+## Norman 2019 — Real-data quickstart (Mac MPS / CPU)
+
+First real-data experiment: predict gene perturbation effects on K562 cells
+(Norman et al., Science 2019). 106 single-gene CRISPRa perturbations, 111k cells.
+OOD evaluation: 20% of perturbation identities are held out from training.
+
+```bash
+# 1. Install extras
+pip install -e .
+pip install pertpy anndata
+
+# 2. Download (~100 MB) and prepare train / OOD-gene splits
+python scripts/prepare_norman.py
+
+# 3. Train  (accelerator: auto → picks MPS on Apple Silicon, CPU otherwise)
+python scripts/train.py \
+    --config iwm/configs/norman.yaml \
+    --data real:data_cache/norman_train.npz
+
+# 4. Evaluate (OOD-gene — perturbations the model never saw during training)
+#    Compares IWM vs ridge vs perturbed-mean baselines
+python scripts/eval_norman.py \
+    --config iwm/configs/norman.yaml \
+    --ckpt results/norman_run/wm.pt \
+    --train-npz data_cache/norman_train.npz \
+    --ood-npz  data_cache/norman_ood_gene.npz
+```
+
+**Expected runtime on Apple Silicon MPS:** prepare ~2 min, train ~5 min, eval ~30 sec.
+**On CPU (e.g. Ryzen 7735HS):** same pipeline, ~15 min train.
+
+The config `iwm/configs/norman.yaml` sets `accelerator: auto` — no changes needed
+between Mac and Linux.
+
+---
 
 ## Real-data integration
 
